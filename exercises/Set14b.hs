@@ -21,12 +21,12 @@ import Data.Text.Encoding (encodeUtf8)
 import Text.Read (readMaybe)
 
 -- HTTP server
-import Network.Wai (pathInfo, responseLBS, Application)
+import Network.Wai (pathInfo, responseLBS, Application, Request)
 import Network.Wai.Handler.Warp (run)
 import Network.HTTP.Types (status200)
 
 -- Database
-import Database.SQLite.Simple (open,execute,execute_,query,query_,Connection,Query(..))
+import Database.SQLite.Simple (open,execute,execute_,query,query_,Connection,Query(..),Only(..),fromOnly)
 
 ------------------------------------------------------------------------------
 -- Ex 1: Let's start with implementing some database operations. The
@@ -76,12 +76,15 @@ getAllQuery = Query (T.pack "SELECT account, amount FROM events;")
 -- NOTE! Do not add anything to the name, otherwise you'll get weird
 -- test failures later.
 openDatabase :: String -> IO Connection
-openDatabase = todo
+openDatabase filename = do
+  conn <- open filename
+  execute_ conn initQuery
+  return conn
 
 -- given a db connection, an account name, and an amount, deposit
 -- should add an (account, amount) row into the database
 deposit :: Connection -> T.Text -> Int -> IO ()
-deposit = todo
+deposit conn account amount = execute conn depositQuery (account, amount)
 
 ------------------------------------------------------------------------------
 -- Ex 2: Fetching an account's balance. Below you'll find
@@ -112,7 +115,10 @@ balanceQuery :: Query
 balanceQuery = Query (T.pack "SELECT amount FROM events WHERE account = ?;")
 
 balance :: Connection -> T.Text -> IO Int
-balance = todo
+balance conn account = do
+  rows <- query conn balanceQuery (Only account) :: IO [Only Int]
+  let amounts = map fromOnly rows
+  return (sum amounts)
 
 ------------------------------------------------------------------------------
 -- Ex 3: Now that we have the database part covered, let's think about
@@ -144,14 +150,23 @@ balance = todo
 --   parseCommand [T.pack "deposit", T.pack "madoff", T.pack "123456"]
 --     ==> Just (Deposit "madoff" 123456)
 
-data Command = Deposit T.Text Int | Balance T.Text
+data Command = Deposit T.Text Int | Withdraw T.Text Int | Balance T.Text
   deriving (Show, Eq)
 
 parseInt :: T.Text -> Maybe Int
 parseInt = readMaybe . T.unpack
 
 parseCommand :: [T.Text] -> Maybe Command
-parseCommand = todo
+parseCommand parts = case parts of
+  [op, name, amtTxt] | op == T.pack "deposit" -> do
+    amt <- parseInt amtTxt
+    return (Deposit name amt)
+  [op, name, amtTxt] | op == T.pack "withdraw" -> do
+    amt <- parseInt amtTxt
+    return (Withdraw name amt)
+  [op, name] | op == T.pack "balance" -> Just (Balance name)
+  -- Exercise 7/8: withdraw support and errors will be added later
+  _ -> Nothing
 
 ------------------------------------------------------------------------------
 -- Ex 4: Running commands. Implement the IO operation perform that takes a
@@ -177,7 +192,16 @@ parseCommand = todo
 --   "0"
 
 perform :: Connection -> Maybe Command -> IO T.Text
-perform = todo
+perform _ Nothing = return (T.pack "ERROR")
+perform conn (Just (Deposit name amt)) = do
+  deposit conn name amt
+  return (T.pack "OK")
+perform conn (Just (Balance name)) = do
+  bal <- balance conn name
+  return (T.pack (show bal))
+perform conn (Just (Withdraw name amt)) = do
+  deposit conn name (-amt)
+  return (T.pack "OK")
 
 ------------------------------------------------------------------------------
 -- Ex 5: Next up, let's set up a simple HTTP server. Implement a WAI
@@ -197,7 +221,7 @@ encodeResponse t = LB.fromStrict (encodeUtf8 t)
 -- Remember:
 -- type Application = Request -> (Response -> IO ResponseReceived) -> IO ResponseReceived
 simpleServer :: Application
-simpleServer request respond = todo
+simpleServer _ respond = respond (responseLBS status200 [] (encodeResponse (T.pack "BANK")))
 
 ------------------------------------------------------------------------------
 -- Ex 6: Now we finally have all the pieces we need to actually
@@ -226,7 +250,10 @@ simpleServer request respond = todo
 -- Remember:
 -- type Application = Request -> (Response -> IO ResponseReceived) -> IO ResponseReceived
 server :: Connection -> Application
-server db request respond = todo
+server db request respond = do
+  let cmd = parseCommand (pathInfo request)
+  out <- perform db cmd
+  respond (responseLBS status200 [] (encodeResponse out))
 
 port :: Int
 port = 3421
@@ -276,5 +303,3 @@ main = do
 --    - http://localhost:3421/deposit/pekka/1/3
 --    - http://localhost:3421/balance
 --    - http://localhost:3421/balance/matti/pekka
-
-
